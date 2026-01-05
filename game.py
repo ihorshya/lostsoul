@@ -520,8 +520,9 @@ class Game:
         grid_cols = 12  # Number of columns
         grid_rows = 12   # Number of rows - increased for more vertical space
         platform_width = 200  # Wider platforms for cleaner look
-        horizontal_spacing = 150  # Horizontal distance between platforms
-        vertical_spacing = 100    # Vertical distance - very small to make upward jumps easy
+        horizontal_spacing = 180 # Horizontal distance between platforms
+        vertical_spacing = 140
+        # Vertical distance between platforms
         
         # Calculate starting position (centered in world)
         # Account for full grid width: (grid_cols - 1) * spacing + platform_width
@@ -1665,13 +1666,16 @@ class Game:
                                                                 self.screen_width, self.screen_height)
                             self.player.skin = self.selected_skin_index
             elif event.type == pygame.KEYDOWN:
-                # Dev console toggle (Q key)
+                # Dev console - Q opens when paused, Q closes when console is open
                 if event.key == pygame.K_q:
-                    if self.state == "playing" or self.state == "paused":
-                        self.dev_console_open = not self.dev_console_open
-                        if self.dev_console_open:
-                            self.paused = True
-                            self.state = "paused"
+                    if self.dev_console_open:
+                        # Close console
+                        self.dev_console_open = False
+                        self.paused = False
+                        self.state = "playing"
+                    elif self.state == "paused":
+                        # Open console
+                        self.dev_console_open = True
                 
                 # Level teleport (1, 2, 3 keys when console is open)
                 if self.dev_console_open and self.state == "paused":
@@ -1711,18 +1715,27 @@ class Game:
                         # Close console
                         self.dev_console_open = False
                         self.paused = False
-                        self.state = "playing"
-                    elif self.state == "playing":
-                        # Toggle pause
+                        # Restore previous state
+                        if hasattr(self, '_previous_state'):
+                            self.state = self._previous_state
+                        else:
+                            self.state = "playing"
+                    elif self.state == "playing" or self.state == "boss_fight":
+                        # Toggle pause - store current state before pausing
+                        self._previous_state = self.state
                         self.paused = not self.paused
                         if self.paused:
                             self.state = "paused"
                         else:
-                            self.state = "playing"
+                            # Restore previous state when unpausing
+                            self.state = self._previous_state
                     elif self.state == "paused":
-                        # Unpause
+                        # Unpause - restore previous state
                         self.paused = False
-                        self.state = "playing"
+                        if hasattr(self, '_previous_state'):
+                            self.state = self._previous_state
+                        else:
+                            self.state = "playing"
                     elif self.state == "menu":
                         self.running = False
                     else:

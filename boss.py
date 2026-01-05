@@ -69,13 +69,16 @@ class Boss:
                 self.can_move = True
                 self.move_timer = config.BOSS_MOVE_DURATION
         
+        # Calculate direction to player (always, for navigation decisions)
+        dx = player_x - self.x
+        dy = player_y - self.y
+        distance = math.sqrt(dx * dx + dy * dy) if (dx != 0 or dy != 0) else 1
+        
+        # Get boss rect early - needed for collision and navigation checks
+        boss_rect = self.get_rect()
+        
         # Only move during movement phase
         if self.can_move:
-            # Calculate direction to player
-            dx = player_x - self.x
-            dy = player_y - self.y
-            distance = math.sqrt(dx * dx + dy * dy)
-            
             if distance > 0:
                 # Normalize direction
                 dx /= distance
@@ -83,50 +86,231 @@ class Boss:
                 
                 # Move toward player horizontally
                 self.vx = dx * self.speed
-                
-                # If player is above and boss is on ground, try to jump or find platform above
-                if dy < -50 and self.on_ground and not self.gravity_reversed:
-                    # Check if there's a platform above that boss can reach
-                    for platform in platforms:
-                        platform_rect = platform.get_rect()
-                        # If platform is above and within reach
-                        if (platform_rect.bottom < self.y - 50 and
-                            platform_rect.bottom > self.y - config.MAX_JUMP_HEIGHT and
-                            abs(platform_rect.centerx - self.x) < config.MAX_JUMP_DISTANCE):
-                            # Try to jump toward it
-                            if abs(platform_rect.centerx - self.x) < 100:
-                                self.vy = config.JUMP_STRENGTH * 0.8  # Slightly weaker jump
-                            break
-                
-                # If player is below and boss is on ceiling, try to drop or find platform below
-                if dy > 50 and self.on_ceiling and self.gravity_reversed:
-                    # Check if there's a platform below that boss can reach
-                    for platform in platforms:
-                        platform_rect = platform.get_rect()
-                        # If platform is below and within reach
-                        if (platform_rect.top > self.y + 50 and
-                            platform_rect.top < self.y + config.MAX_JUMP_HEIGHT and
-                            abs(platform_rect.centerx - self.x) < config.MAX_JUMP_DISTANCE):
-                            # Try to drop toward it (reverse jump)
-                            if abs(platform_rect.centerx - self.x) < 100:
-                                self.vy = -config.JUMP_STRENGTH * 0.8  # Reverse jump
-                            break
             else:
                 self.vx = 0
         else:
             # Rest phase - no horizontal movement
             self.vx = 0
         
+        # Platform navigation - always check, not just during movement phase
+        # This allows the boss to jump even during rest if needed
+        if not self.gravity_reversed:
+            # Check if we need to go up (player is above or we need to reach higher platforms)
+            needs_to_go_up = dy < 0 or (self.on_ground and dy < 100)
+            
+            # Also check if boss is blocked by a platform and needs to jump over it
+            is_blocked = False
+            if self.on_ground and self.vx != 0:
+                # Check if there's a platform blocking the boss's path
+                for platform in platforms:
+                    platform_rect = platform.get_rect()
+                    # Check if platform is in front of boss and blocking movement
+                    if self.vx > 0:  # Moving right
+                        if (platform_rect.left > self.x and 
+                            platform_rect.left < self.x + 50 and
+                            platform_rect.top < self.y and
+                            platform_rect.bottom > self.y - 30):
+                            is_blocked = True
+                            needs_to_go_up = True
+                            break
+                    elif self.vx < 0:  # Moving left
+                        if (platform_rect.right < self.x and 
+                            platform_rect.right > self.x - 50 and
+                            platform_rect.top < self.y and
+                            platform_rect.bottom > self.y - 30):
+                            is_blocked = True
+                            needs_to_go_up = True
+                            break
+            
+            if needs_to_go_up and self.on_ground:
+                # Find best platform to jump to
+                best_platform = None
+                best_score = float('inf')
+                
+                for platform in platforms:
+                    platform_rect = platform.get_rect()
+                    platform_top = platform_rect.top
+                    platform_center_x = platform_rect.centerx
+                    
+                    # Check if platform is above current position
+                    if platform_top < self.y - 5:  # Platform is above
+                        # Calculate distances
+                        horizontal_dist = abs(platform_center_x - self.x)
+                        vertical_dist = self.y - platform_top
+                        
+                        # Check if within jump range (very lenient)
+                        max_vertical = config.MAX_JUMP_HEIGHT * 1.5
+                        max_horizontal = config.MAX_JUMP_DISTANCE * 1.5
+                        
+                        if vertical_dist <= max_vertical and horizontal_dist <= max_horizontal:
+                            # Score: prefer platforms that are higher and closer to player
+                            dist_to_player = abs(platform_center_x - player_x)
+                            # Higher platforms get better score (negative because lower score is better)
+                            score = dist_to_player * 0.3 + (self.y - platform_top) * -0.5
+                            
+                            if score < best_score:
+                                best_score = score
+                                best_platform = platform
+                
+                # Jump to best platform if found
+                if best_platform:
+                    platform_rect = best_platform.get_rect()
+                    horizontal_dist = abs(platform_rect.centerx - self.x)
+                    vertical_dist = self.y - platform_rect.top
+                    
+                    # Only jump if on ground and not already jumping upward
+                    if self.on_ground and self.vy >= -2:
+                        # Calculate jump strength needed
+                        # Use full jump strength for better reach
+                        self.vy = config.JUMP_STRENGTH * 1.0
+                        
+                        # Adjust horizontal velocity to help reach platform
+                        if platform_rect.centerx > self.x:
+                            self.vx = self.speed * 1.0
+                        elif platform_rect.centerx < self.x:
+                            self.vx = -self.speed * 1.0
+                        
+                        # Override rest phase if needed to reach platform
+                        if not self.can_move:
+                            self.can_move = True
+                            self.move_timer = 15
+        
+        # If player is below, try to drop down to reach them
+        if dy > 30:  # Player is below
+            # If boss is on ceiling (upside down), jump down from ceiling
+            if self.on_ceiling and self.gravity_reversed:
+                # Check if there's a platform below that boss can reach, or if player is directly below
+                target_platform = None
+                for platform in platforms:
+                    platform_rect = platform.get_rect()
+                    if (platform_rect.top > self.y + 50 and
+                        platform_rect.top < self.y + config.MAX_JUMP_HEIGHT * 1.5 and
+                        abs(platform_rect.centerx - self.x) < config.MAX_JUMP_DISTANCE * 1.5):
+                        target_platform = platform
+                        break
+                
+                # If found a platform or player is significantly below, jump down
+                if target_platform or dy > 80:
+                    # Detach from ceiling and jump down
+                    self.gravity_reversed = False
+                    self.on_ceiling = False
+                    # Apply downward force to jump down (positive vy since gravity is now normal)
+                    self.vy = abs(config.JUMP_STRENGTH) * 0.6  # Jump down with moderate force
+                    
+                    # Move toward player/platform horizontally
+                    if target_platform:
+                        platform_rect = target_platform.get_rect()
+                        if platform_rect.centerx > self.x:
+                            self.vx = self.speed * 0.8
+                        elif platform_rect.centerx < self.x:
+                            self.vx = -self.speed * 0.8
+                    else:
+                        # Move toward player
+                        if dx > 0:
+                            self.vx = self.speed * 0.8
+                        else:
+                            self.vx = -self.speed * 0.8
+                    
+                    # Override rest phase if needed
+                    if not self.can_move:
+                        self.can_move = True
+                        self.move_timer = 15
+            
+            # If boss is on ground (normal), drop off platform edge to reach player below
+            elif self.on_ground and not self.gravity_reversed:
+                # Check if player is significantly below (at least 50px)
+                if dy > 50:
+                    # Check if there's a platform below that the boss can drop to
+                    best_drop_platform = None
+                    best_drop_score = float('inf')
+                    
+                    for platform in platforms:
+                        platform_rect = platform.get_rect()
+                        platform_top = platform_rect.top
+                        platform_center_x = platform_rect.centerx
+                        
+                        # Check if platform is below current position
+                        if platform_top > self.y + 20:  # Platform is below
+                            horizontal_dist = abs(platform_center_x - self.x)
+                            vertical_dist = platform_top - self.y
+                            
+                            # Check if within reasonable drop range
+                            if (vertical_dist <= config.MAX_JUMP_HEIGHT * 1.5 and 
+                                horizontal_dist <= config.MAX_JUMP_DISTANCE * 1.5):
+                                # Score: prefer platforms closer to player
+                                dist_to_player = abs(platform_center_x - player_x)
+                                score = dist_to_player * 0.5 + vertical_dist * 0.3
+                                
+                                if score < best_drop_score:
+                                    best_drop_score = score
+                                    best_drop_platform = platform
+                    
+                    # If found a platform to drop to, move toward edge and drop
+                    if best_drop_platform:
+                        platform_rect = best_drop_platform.get_rect()
+                        # Move toward the platform horizontally
+                        if platform_rect.centerx > self.x:
+                            self.vx = self.speed * 0.8
+                        elif platform_rect.centerx < self.x:
+                            self.vx = -self.speed * 0.8
+                        
+                        # If boss is near the edge of current platform, allow falling
+                        # Check if boss is at edge of current platform
+                        on_edge = False
+                        for platform in platforms:
+                            platform_rect_check = platform.get_rect()
+                            if (abs(self.y - (platform_rect_check.top - self.size)) < 5 and
+                                boss_rect.centerx > platform_rect_check.left and
+                                boss_rect.centerx < platform_rect_check.right):
+                                # Check if near left or right edge
+                                dist_to_left = abs(boss_rect.left - platform_rect_check.left)
+                                dist_to_right = abs(boss_rect.right - platform_rect_check.right)
+                                if dist_to_left < 30 or dist_to_right < 30:
+                                    on_edge = True
+                                    break
+                        
+                        # If on edge or moving toward edge, allow falling
+                        if on_edge or abs(self.vx) > 0.1:
+                            # Don't apply upward force - let gravity pull boss down
+                            # Just ensure we're not preventing fall
+                            pass
+                    else:
+                        # No platform found below, but player is below - move toward player horizontally
+                        # and let gravity pull boss down naturally
+                        if abs(dx) > 20:
+                            if dx > 0:
+                                self.vx = self.speed * 0.8
+                            else:
+                                self.vx = -self.speed * 0.8
+                        
+                        # Check if boss can drop off current platform edge
+                        can_drop_off = False
+                        for platform in platforms:
+                            platform_rect_check = platform.get_rect()
+                            if (abs(self.y - (platform_rect_check.top - self.size)) < 5 and
+                                boss_rect.centerx > platform_rect_check.left and
+                                boss_rect.centerx < platform_rect_check.right):
+                                # Check if near edge
+                                dist_to_left = abs(boss_rect.left - platform_rect_check.left)
+                                dist_to_right = abs(boss_rect.right - platform_rect_check.right)
+                                if dist_to_left < 40 or dist_to_right < 40:
+                                    can_drop_off = True
+                                    break
+                        
+                        # If can drop off, move toward edge
+                        if can_drop_off:
+                            if dx > 0:
+                                self.vx = self.speed
+                            else:
+                                self.vx = -self.speed
+        
         # Apply gravity (normal or reversed)
         # When on ceiling, apply reverse gravity to keep attached
-        if self.gravity_reversed:
-            if self.on_ceiling:
-                # Keep attached to bottom - apply slight upward force
-                self.vy = min(self.vy - config.GRAVITY, 0)  # Don't fall away
-            else:
-                # Falling/rising - apply reverse gravity
-                self.vy -= config.GRAVITY
+        if self.gravity_reversed and self.on_ceiling:
+            # Keep attached to bottom - apply slight upward force
+            self.vy = min(self.vy - config.GRAVITY, 0)  # Don't fall away
         else:
+            # Normal gravity - always apply downward
             self.vy += config.GRAVITY
         
         # Update position
@@ -148,7 +332,10 @@ class Boss:
         # Check collision with platforms
         self.on_ground = False
         self.on_ceiling = False
-        boss_rect = self.get_rect()
+        # boss_rect already defined above
+        
+        # Check if player is below - if so, allow boss to drop off platforms
+        player_below = (player_y - self.y) > 50
         
         # First, check if boss is near bottom of any platform (for attaching)
         # Only check if not already on a platform
@@ -169,6 +356,37 @@ class Boss:
                     self.gravity_reversed = True
                     break
         
+        # First check if boss is standing on a platform (even if not colliding)
+        if not self.on_ground and not self.gravity_reversed:
+            for platform in platforms:
+                platform_rect = platform.get_rect()
+                # Check if boss is on top of platform
+                if (boss_rect.bottom >= platform_rect.top - config.GROUND_TOLERANCE and
+                    boss_rect.bottom <= platform_rect.top + config.GROUND_TOLERANCE + 5 and
+                    boss_rect.right > platform_rect.left and 
+                    boss_rect.left < platform_rect.right and
+                    self.vy >= -2):
+                    # Boss is standing on platform
+                    # But if player is below and boss is moving toward edge, allow falling
+                    if player_below:
+                        # Check if boss is near edge of platform
+                        dist_to_left = abs(boss_rect.left - platform_rect.left)
+                        dist_to_right = abs(boss_rect.right - platform_rect.right)
+                        # If near edge (within 40px) and moving toward player, allow falling
+                        if (dist_to_left < 40 or dist_to_right < 40) and abs(self.vx) > 0.1:
+                            # Check if moving toward player
+                            dx_to_player = player_x - self.x
+                            if (dx_to_player > 0 and self.vx > 0) or (dx_to_player < 0 and self.vx < 0):
+                                # Don't set on_ground - allow boss to fall off edge
+                                continue
+                    
+                    # Boss is standing on platform
+                    self.y = platform_rect.top - self.size
+                    self.vy = 0
+                    self.on_ground = True
+                    self.gravity_reversed = False
+                    break
+        
         # Then check normal collisions
         for platform in platforms:
             platform_rect = platform.get_rect()
@@ -180,11 +398,35 @@ class Boss:
                 abs(boss_rect.top - (platform_rect.bottom + self.size)) < 5):
                 continue
             
+            # Allow boss to jump up through platforms from below (like player)
+            if (not self.gravity_reversed and self.vy < 0 and 
+                boss_rect.top < platform_rect.bottom and
+                boss_rect.bottom < platform_rect.top):
+                # Boss is jumping up through platform - allow it
+                continue
+            
             # Check if boss overlaps with platform
             if boss_rect.colliderect(platform_rect):
                 # Normal collision from top (when not upside down)
-                if (not self.gravity_reversed and self.vy >= 0 and 
-                    boss_rect.bottom - self.vy <= platform_rect.top + config.GROUND_TOLERANCE):
+                # More lenient check - if boss is on or near platform top
+                if (not self.gravity_reversed and self.vy >= -5 and 
+                    (boss_rect.bottom - self.vy <= platform_rect.top + config.GROUND_TOLERANCE * 2 or
+                     (boss_rect.bottom >= platform_rect.top - 5 and 
+                      boss_rect.bottom <= platform_rect.top + 10 and
+                      boss_rect.right > platform_rect.left and 
+                      boss_rect.left < platform_rect.right))):
+                    # If player is below and boss is near edge, allow falling
+                    if player_below:
+                        dist_to_left = abs(boss_rect.left - platform_rect.left)
+                        dist_to_right = abs(boss_rect.right - platform_rect.right)
+                        dx_to_player = player_x - self.x
+                        # If near edge and moving toward player, allow falling
+                        if ((dist_to_left < 40 or dist_to_right < 40) and 
+                            abs(self.vx) > 0.1 and
+                            ((dx_to_player > 0 and self.vx > 0) or (dx_to_player < 0 and self.vx < 0))):
+                            # Don't set on_ground - allow boss to fall
+                            continue
+                    
                     self.y = platform_rect.top - self.size
                     self.vy = 0
                     self.on_ground = True
@@ -199,18 +441,28 @@ class Boss:
                     self.on_ceiling = True
                     continue
                 
-                # Side collisions
+                # Side collisions - only adjust position, don't stop movement
+                # This allows the boss to continue moving and potentially jump over obstacles
                 if self.vx != 0:
-                    if abs(boss_rect.right - platform_rect.left) < abs(boss_rect.left - platform_rect.right):
-                        if self.vx > 0:
-                            self.x = platform_rect.left - self.size
-                    else:
-                        if self.vx < 0:
-                            self.x = platform_rect.right + self.size
-                    self.vx = 0
+                    # Check if boss is actually hitting the side (not just overlapping from top/bottom)
+                    # Only adjust if boss is at the side of the platform, not on top or below
+                    if (boss_rect.bottom > platform_rect.top + 10 and 
+                        boss_rect.top < platform_rect.bottom - 10):
+                        # Boss is at the side of platform
+                        if abs(boss_rect.right - platform_rect.left) < abs(boss_rect.left - platform_rect.right):
+                            # Hitting from right side
+                            if self.vx > 0:
+                                self.x = platform_rect.left - self.size
+                                # Don't stop movement - allow boss to continue or jump
+                        else:
+                            # Hitting from left side
+                            if self.vx < 0:
+                                self.x = platform_rect.right + self.size
+                                # Don't stop movement - allow boss to continue or jump
         
         # Keep boss within platform bounds when on ceiling (only at edges)
-        if self.on_ceiling and self.gravity_reversed:
+        # But allow detaching if boss is jumping down (vy > 0 means falling down with normal gravity)
+        if self.on_ceiling and self.gravity_reversed and self.vy <= 0:
             for platform in platforms:
                 platform_rect = platform.get_rect()
                 # Check if boss is attached to this platform's bottom
@@ -224,21 +476,18 @@ class Boss:
                     elif boss_rect.right > platform_rect.right:
                         self.x = platform_rect.right - self.size
                         self.vx = 0  # Stop at edge
-                    # Maintain attachment to bottom
-                    self.y = platform_rect.bottom + self.size
-                    self.vy = 0
+                    # Maintain attachment to bottom (only if not jumping down)
+                    if self.vy <= 0:
+                        self.y = platform_rect.bottom + self.size
+                        self.vy = 0
                     break
         
-        # If not on platform, gradually reset gravity (but allow transition)
+        # If not on platform, reset gravity to normal
         if not self.on_ground and not self.on_ceiling:
-            # Only reset if falling/rising away from platforms
-            if self.gravity_reversed and self.vy > 5:
-                # Falling down while upside down - reset to normal
+            # Reset gravity to normal when not attached to any platform
+            if self.gravity_reversed:
                 self.gravity_reversed = False
                 self.on_ceiling = False
-            elif not self.gravity_reversed and self.vy < -5:
-                # Rising up while normal - could attach to bottom
-                pass  # Keep current state, might attach soon
         
         # Update leg animation
         if abs(self.vx) > 0.1:
